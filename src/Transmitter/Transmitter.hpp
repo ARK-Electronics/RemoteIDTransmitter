@@ -22,6 +22,9 @@ struct Settings {
 	std::string mavsdk_connection_url;
 	std::string bluetooth_device {};
 	std::string uas_serial_number {};
+	// Operator registration ID. Empty: none, unless a ground station sends one.
+	std::string operator_id {};
+	int operator_id_type {};
 };
 
 class Transmitter
@@ -65,6 +68,20 @@ private:
 	int _basic_msg_counter {};
 	int _location_msg_counter {};
 	int _system_msg_counter {};
+	int _operator_msg_counter {};
+
+	// Operator ID, from the config file or from OPEN_DRONE_ID_OPERATOR_ID
+	std::mutex _operator_mutex;
+	std::string _operator_id {};
+	int _operator_id_type {};
+
+	// The ground station is a system of its own for MAVSDK
+	std::unordered_map<uint8_t, std::shared_ptr<mavsdk::MavlinkPassthrough>> _other_systems;
+	uint64_t _last_arm_status_ms {};
+
+	void set_operator_id(const std::string& id, int type);
+	void subscribe_new_systems();
+	void send_arm_status();
 
 	// Toggles between legacy and extended advertisements
 	bool _toggle_legacy {};

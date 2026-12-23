@@ -4,7 +4,7 @@ Check out the YouTube video announcement here <br>
 [![IMAGE ALT TEXT HERE](https://img.youtube.com/vi/VN_R9-af3zg/0.jpg)](https://www.youtube.com/watch?v=VN_R9-af3zg)
 
 ### Introduction
-Transmit RemoteID messages via Bluetooth on Linux. The software rapidly toggles between standard (legacy) advertisements and extended (LE) advertisements to meet the requirements of simultaneous broadcast as specified in ASTM3411. The `Basic ID`, `Location/Vector` and `System` messages are sent individually. The data is a combination of config file settings and data received from MAVLink messages (OPEN_DRONE_ID_LOCATION and OPEN_DRONE_ID_SYSTEM). The data is encoded into a struct and packed into the bluetooth advertisement data.
+Transmit RemoteID messages via Bluetooth on Linux. The software rapidly toggles between standard (legacy) advertisements and extended (LE) advertisements to meet the requirements of simultaneous broadcast as specified in ASTM3411. The `Basic ID`, `Location/Vector`, `System` and, if an operator ID is known, `Operator ID` messages are sent individually. The data is a combination of config file settings and data received from MAVLink messages (OPEN_DRONE_ID_LOCATION, OPEN_DRONE_ID_SYSTEM and OPEN_DRONE_ID_OPERATOR_ID). The data is encoded into a struct and packed into the bluetooth advertisement data.
 
 You can decode these messages by installing the [Wireshark dissector plugin](https://github.com/opendroneid/wireshark-dissector) and using a supported BLE sniffer such as the [NR52840 Dongle](https://www.nordicsemi.com/Products/Development-hardware/nrf52840-dongle). You can also use a mobile app like [Drone Scanner](https://play.google.com/store/apps/details?id=cz.dronetag.dronescanner&hl=en_US) to validate the data being broadcast.
 
@@ -44,6 +44,11 @@ sudo setcap 'cap_net_raw,cap_net_admin+eip' build/rid-transmitter
 ```
 
 ---
+
+### Operator ID
+Set `operator_id` (and optionally `operator_id_type`) in the config file. An `OPEN_DRONE_ID_OPERATOR_ID` message from a ground station replaces the value until the application is restarted. Only the part before a `-` is used, so that the secret characters of an EU registration number are never broadcast.
+
+The application identifies itself as component `MAV_COMP_ID_ODID_TXRX_1` and sends `OPEN_DRONE_ID_ARM_STATUS` once per second, because ground stations such as QGroundControl send their Remote ID messages only after receiving it. The status is `PRE_ARM_FAIL_GENERIC` while there is no position or no operator ID. Depending on the `COM_ARM_ODID` setting of PX4 this can affect arming.
 
 ### Tested hardware
 - [Advantech AIW-170BQ-001](https://buy.advantech.com/AIW-170BQ-001-AIW-170BQ-001/AIW-170BQ-001/model-AIW-170BQ-001.htm)

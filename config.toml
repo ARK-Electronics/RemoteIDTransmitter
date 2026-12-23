@@ -2,3 +2,8 @@ bluetooth_device = "hci0"
 connection_url = "udp://:14553"
 manufacturer_code = "MFR1"
 serial_number = "123456789ABC"
+
+# Operator registration ID, public part only (EU: without the "-" and the three
+# secret characters). Empty: none, unless the ground station sends one.
+operator_id = ""
+operator_id_type = 0

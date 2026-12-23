@@ -32,6 +32,8 @@ bool Transmitter::start()
 		}
 	}
 
+	set_operator_id(_settings.operator_id, _settings.operator_id_type);
+
 	_mavlink->subscribe_message(MAVLINK_MSG_ID_HEARTBEAT, [this](const mavlink_message_t& message) {
 		if (message.sysid == 1 && message.compid == 1) {
 			// LOG("MAVLINK_MSG_ID_HEARTBEAT: %u / %u", message.sysid, message.compid);
@@ -64,7 +66,8 @@ void Transmitter::stop()
 
 bool Transmitter::wait_for_mavsdk_connection(double timeout_s)
 {
-	auto config = mavsdk::Mavsdk::Configuration(mavsdk::ComponentType::RemoteId);
+	// Component ID 236: ground stations recognise a Remote ID device by it
+	auto config = mavsdk::Mavsdk::Configuration(1, MAV_COMP_ID_ODID_TXRX_1, true);
 	_mavsdk = std::make_shared<mavsdk::Mavsdk>(config);
 
 	auto result = _mavsdk->add_any_connection(_settings.mavsdk_connection_url);
@@ -103,8 +106,21 @@ void Transmitter::run_state_machine()
 			_bluetooth->enable_le_extended_advertising();
 		}
 
+		subscribe_new_systems();
+
+		if (millis() - _last_arm_status_ms >= 1000) {
+			_last_arm_status_ms = millis();
+			send_arm_status();
+		}
+
 		// Fill in the data from mavlink messages
 		struct ODID_UAS_Data data = {};
+		// Operator ID
+		{
+			std::lock_guard<std::mutex> lock(_operator_mutex);
+			data.OperatorID.OperatorIdType = (ODID_operatorIdType_t)_operator_id_type;
+			_operator_id.copy(data.OperatorID.OperatorId, ODID_ID_SIZE);
+		}
 		// Basic ID
 		{
 			std::lock_guard<std::mutex> lock(_heartbeat_mutex);
@@ -185,6 +201,13 @@ void Transmitter::send_single_messages(struct ODID_UAS_Data* data)
 		LOG(RED_TEXT "failed to encode System" NORMAL_TEXT);
 	}
 
+	union ODID_Message_encoded operator_encoded = {};
+	const bool have_operator_id = data->OperatorID.OperatorId[0] != '\0';
+
+	if (have_operator_id && encodeOperatorIDMessage((ODID_OperatorID_encoded*) &operator_encoded, &data->OperatorID)) {
+		LOG(RED_TEXT "failed to encode Operator ID" NORMAL_TEXT);
+	}
+
 	// We wait 30ms in between message advertisements since the min advertising interval is 20ms
 	// This ensures that the data is published, any slower and data will get missed.
 	if (_toggle_legacy) {
@@ -196,6 +219,11 @@ void Transmitter::send_single_messages(struct ODID_UAS_Data* data)
 		_bluetooth->legacy_set_advertising_data(&system_encoded, ++_system_msg_counter);
 		std::this_thread::sleep_for(std::chrono::milliseconds(30));
 
+		if (have_operator_id) {
+			_bluetooth->legacy_set_advertising_data(&operator_encoded, ++_operator_msg_counter);
+			std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		}
+
 	} else {
 		// Send LE Extended advertising data
 		_bluetooth->hci_le_set_extended_advertising_data(&basic_encoded, ++_basic_msg_counter);
@@ -204,7 +232,94 @@ void Transmitter::send_single_messages(struct ODID_UAS_Data* data)
 		std::this_thread::sleep_for(std::chrono::milliseconds(30));
 		_bluetooth->hci_le_set_extended_advertising_data(&system_encoded, ++_system_msg_counter);
 		std::this_thread::sleep_for(std::chrono::milliseconds(30));
+
+		if (have_operator_id) {
+			_bluetooth->hci_le_set_extended_advertising_data(&operator_encoded, ++_operator_msg_counter);
+			std::this_thread::sleep_for(std::chrono::milliseconds(30));
+		}
 	}
+}
+
+void Transmitter::set_operator_id(const std::string& id, int type)
+{
+	// EU registration numbers end in "-" and three secret characters which must
+	// never be broadcast. Keep only the public part.
+	std::string public_id = id.substr(0, id.find('-')).substr(0, ODID_ID_SIZE);
+
+	if (public_id.empty()) {
+		return;
+	}
+
+	std::lock_guard<std::mutex> lock(_operator_mutex);
+
+	if (public_id != _operator_id) {
+		LOG("Operator ID set");
+	}
+
+	_operator_id = public_id;
+	_operator_id_type = type;
+}
+
+void Transmitter::subscribe_new_systems()
+{
+	for (auto& system : _mavsdk->systems()) {
+		const uint8_t sysid = system->get_system_id();
+
+		if (_other_systems.count(sysid)) {
+			continue;
+		}
+
+		auto passthrough = std::make_shared<mavsdk::MavlinkPassthrough>(system);
+
+		passthrough->subscribe_message(MAVLINK_MSG_ID_OPEN_DRONE_ID_OPERATOR_ID, [this](const mavlink_message_t& message) {
+			mavlink_open_drone_id_operator_id_t msg {};
+			mavlink_msg_open_drone_id_operator_id_decode(&message, &msg);
+
+			// id_or_mac is only filled for data received from other aircraft
+			for (uint8_t byte : msg.id_or_mac) {
+				if (byte != 0) {
+					return;
+				}
+			}
+
+			set_operator_id(std::string(msg.operator_id, strnlen(msg.operator_id, sizeof(msg.operator_id))),
+					msg.operator_id_type);
+		});
+
+		_other_systems[sysid] = passthrough;
+	}
+}
+
+// QGroundControl sends its Remote ID messages only after it has seen this status
+void Transmitter::send_arm_status()
+{
+	const char* error = "";
+
+	{
+		std::lock_guard<std::mutex> lock(_location_mutex);
+
+		if (_location_msg.latitude == 0 && _location_msg.longitude == 0) {
+			error = "no position";
+		}
+	}
+	{
+		std::lock_guard<std::mutex> lock(_operator_mutex);
+
+		if (_operator_id.empty()) {
+			error = "no operator ID";
+		}
+	}
+
+	const uint8_t status = error[0] ? MAV_ODID_ARM_STATUS_PRE_ARM_FAIL_GENERIC : MAV_ODID_ARM_STATUS_GOOD_TO_ARM;
+	char text[MAVLINK_MSG_OPEN_DRONE_ID_ARM_STATUS_FIELD_ERROR_LEN] {};
+	strncpy(text, error, sizeof(text) - 1);
+
+	_mavlink->queue_message([&](MavlinkAddress address, uint8_t channel) {
+		mavlink_message_t message;
+		mavlink_msg_open_drone_id_arm_status_pack_chan(address.system_id, address.component_id, channel,
+				&message, status, text);
+		return message;
+	});
 }
 
 } // end namespace txr

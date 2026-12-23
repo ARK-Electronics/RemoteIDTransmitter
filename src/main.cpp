@@ -67,6 +67,8 @@ int main(int argc, char** argv)
 		.mavsdk_connection_url = config["connection_url"].value_or("udp://0.0.0.0:14553"),
 		.bluetooth_device = config["bluetooth_device"].value_or("hci0"),
 		.uas_serial_number = uas_serial_number,
+		.operator_id = config["operator_id"].value_or(""),
+		.operator_id_type = config["operator_id_type"].value_or(0),
 	};
 
 	_transmitter = std::make_shared<txr::Transmitter>(settings);
