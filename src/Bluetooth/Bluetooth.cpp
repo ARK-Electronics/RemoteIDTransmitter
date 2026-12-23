@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <algorithm>
+#include <poll.h>
 #include <unistd.h>
 
 #include <bluetooth/bluetooth.h>
@@ -419,6 +420,16 @@ uint8_t Bluetooth::wait_for_command_acknowledged(uint16_t opcode, uint64_t timeo
 	}
 
 	while (!exit_loop) {
+		// The read blocks: wait for data first, so that the timeout applies even if
+		// no further event arrives from the controller.
+		const uint64_t elapsed = millis() - start_time;
+		struct pollfd fd = { _device, POLLIN, 0 };
+
+		if (elapsed >= timeout_ms || poll(&fd, 1, timeout_ms - elapsed) <= 0) {
+			LOG(RED_TEXT "Timed out waiting for response" NORMAL_TEXT);
+			break;
+		}
+
 		CommandResponse response = read_command_response(opcode, data, size);
 		status = data[0];
 
@@ -435,11 +446,6 @@ uint8_t Bluetooth::wait_for_command_acknowledged(uint16_t opcode, uint64_t timeo
 		default:
 			exit_loop = true;
 			break;
-		}
-
-		if (millis() - start_time > timeout_ms) {
-			LOG(RED_TEXT "Timed out waiting for response" NORMAL_TEXT);
-			exit_loop = true;
 		}
 	}
 
